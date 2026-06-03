@@ -1,0 +1,680 @@
+
+How to Create a Cloud Storage Application using Java and Backblaze B2
+The following procedures demonstrate how to create an application using Java.
+
+Introduction
+The B2 Native API can be used to access functionality, such as application key management and lifecycle rules.
+
+For more information about the B2 Native API and specific how-to guides, click here.
+Using the B2 Native API, you can:
+
+Upload, download, and delete files
+Create and manage the buckets that hold files
+Manage the configuration of your account
+Prerequisites
+To get started, you will need to have "B2 Cloud Storage" enabled in your account settings. For detailed instructions, check out the Getting Started guide here.
+
+Authentication
+The B2 Native API uses application keys to authenticate requests. Please refer to our guide on creating and using application keys for more information.
+
+API Base URL
+The base URL that you will use for most of the B2 Native API operations is returned by the b2_authorize_account call. The base URL looks similar to https://apiNNN.backblazeb2.com with NNN being the cluster number containing your account. For information about constructing the API URL, see Call the B2 Native API.
+
+Request and Response Formats
+The following request and response values are possible using the B2 Native API.
+
+Status Codes
+For all calls to the B2 Native API, the HTTP status code that is returned indicates success or failure. Unsuccessful calls return a JSON error structure in the body of the response that includes the status: a "code" that is a short string and a "message" that is intended only for humans.
+
+A status of 200 (OK) means success, and 206 (Partial Content) means success when downloading using the Range header. Any code in the 400 or 500 range is a failure. At present, the API does not use redirects (status codes in the 300 range).
+
+
+Error Structure
+Failures to connect to the Backblaze B2 Cloud Storage servers and networking problems in general can cause errors, which are reported in a standard format.
+
+Any code other than 200 is an error and the response contains a JSON error structure indicating what went wrong. The documentation for each API includes information on the specific errors that are returned for that API; the general classes of errors are as follows:
+
+HTTP Status Codes
+The general classes of errors are included in the following table:
+
+200	The request was successful, and the response contains the JSON structure described in the page for the call.
+400	BAD REQUEST
+There is a problem with a passed in request parameters - the JSON error structure returned will contain an error code of bad_request and a human-readable error message describing the problem.
+401	UNAUTHORIZED
+When calling b2_authorize_account, this means that there was something wrong with the applicationKeyId or with the application key that was provided. The code unauthorized means that the application key is bad. The code unsupported means that the application key is only valid in a later version of the API.
+
+When uploading data using b2_upload_file or b2_upload_part, this can mean a variety of things. Try calling b2_get_upload_url or b2_get_upload_part_url again to get a new upload target and auth token. That call will either work or provide a meaningful error code.
+
+For all other API calls, the code returned tells you what to do. The code unauthorized means that the auth token is valid, but does not allow you to make this call with these parameters. When the code is either bad_auth_token or expired_auth_token you should call b2_authorize_account again to get a new auth token.
+
+403	FORBIDDEN
+You have a reached a storage cap limit, or account access may be impacted in some other way; see the human-readable message.
+408	REQUEST TIMEOUT
+The service timed out trying to read your request.
+429	TOO MANY REQUESTS
+B2 may limit API requests on a per-account basis.
+500	INTERNAL ERROR
+An unexpected error has occurred.
+503	SERVICE UNAVAILABLE
+The service is temporarily unavailable. The human-readable message identifies the nature of the issue, in general we recommend retrying with an exponential backoff between retries in response to this error.
+For more detailed information on handling errors, see the Integration Checklist.
+
+JSON Error Structure
+status	The numeric HTTP status code. Always matches the status in the HTTP response.
+code	A single-identifier code that identifies the error.
+message	A human-readable message, in English, indicating what went wrong.
+The following example shows a JSON error response:
+
+{
+    "status" : 400,
+    "code" : "invalid_bucket_name",
+    "message" : "bucket name is too long"
+}
+JSON
+API Versions
+The current version is v4.
+
+Please refer to API Versions for more detailed information about API version history, including breaking changes and compatibility notes.
+
+
+
+Install the AWS SDK
+You must have Java Development Kit 8 or later and Apache Maven. You do not need to install the AWS SDK for Java 2.x because Maven will take care of this later.
+
+Configure AWS (Java)
+Follow this procedure to create a named profile to access Backblaze B2 Cloud Storage; this allows you to easily access Backblaze B2 and alternative Amazon Simple Storage Service (Amazon S3)-compatible cloud object stores. You can also configure your default profile, set environment variables, or use any other configuration mechanism that is supported by Java.
+
+If you do not have the CLI, you can create a new AWS profile by creating or editing the AWS configuration files.
+
+You can find the AWS credentials file at the following locations:
+
+~/.aws/credentials on Linux, macOS, or Unix
+C:\Users\USERNAME\.aws\credentials on Windows
+You can find the AWS configuration file at the following locations:
+
+~/.aws/config on Linux, macOS, or Unix
+C:\Users\USERNAME\.aws\config on Windows
+Create the .aws directory and credentials file, and add the following section to the credentials file, substituting your credentials:
+[b2tutorial]
+aws_access_key_id = <your_key_id>
+aws_secret_access_key = <your_application_key>
+Plain text
+Create the configuration file, and add the following section:
+[b2tutorial]
+output = json
+s3 =
+    signature_version = s3v4
+Plain text
+List Existing Buckets (Java)
+The simplest Amazon S3 action is List Buckets. It requires no parameters and returns a list of all of the buckets within the account.
+
+Create a new Maven project using the following command:
+mvn -B archetype:generate \
+-DarchetypeGroupId=org.apache.maven.archetypes \
+-DarchetypeArtifactId=maven-archetype-quickstart \
+-DgroupId=com.example.b2client \
+-DartifactId=b2client
+Plain text
+To configure the project with a dependency for the AWS SDK and specify Java 8 as the compiler version, please update the contents of the pom.xml file located inside of the b2client directory with the following code:
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+ xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/maven-v4_0_0.xsd">
+ <modelVersion>4.0.0</modelVersion>
+  <groupId>com.example.b2client</groupId>
+  <artifactId>b2client</artifactId>
+  <packaging>jar</packaging>
+  <version>1.0-SNAPSHOT</version>
+  <name>b2client</name>
+  <url>http://maven.apache.org</url>
+  <dependencies>
+    <dependency>
+      <groupId>junit</groupId>
+      <artifactId>junit</artifactId>
+      <version>3.8.1</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>software.amazon.awssdk</groupId>
+      <artifactId>bom</artifactId>
+      <version>2.16.60</version>
+    </dependency>
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-nop</artifactId>
+      <version>1.7.36</version>
+    </dependency>
+  </dependencies>
+       <build>
+         <plugins>
+           <plugin>
+             <groupId>org.apache.maven.plugins</groupId>
+             <artifactId>maven-compiler-plugin</artifactId>
+             <version>3.8.1</version>
+             <configuration>
+               <source>8</source>
+               <target>8</target>
+             </configuration>
+           </plugin>
+         </plugins>
+       </build>
+</project>
+Markup
+Replace the contents of the generated App.java file with the following code:
+package com.example.b2client;
+import java.net.URI;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import software.amazon.awssdk.auth.credentials.ProfileCredentialsProvider;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.*;
+
+public class App
+{
+    // Change this to the endpoint from your bucket details, prefixed with "https://"
+    private static String ENDPOINT_URL = "https://<your endpoint>";
+
+   public static void main( String[] args )
+           throws Exception
+    {
+        // Extract the region from the endpoint URL
+        Matcher matcher = Pattern.compile("https://s3\\.([a-z0-9-]+)\\.backblazeb2\\.com").matcher(ENDPOINT_URL);
+        if (!matcher.find()) {
+            System.err.println("Can't find a region in the endpoint URL: " + ENDPOINT_URL);
+        }
+        String region = matcher.group(1);
+
+        // Create a client. The try-with-resources pattern ensures the client is cleaned up when we're done with it
+       try (S3Client b2 = S3Client.builder()
+               .region(Region.of(region))
+                .credentialsProvider(ProfileCredentialsProvider.create("b2tutorial"))
+                .endpointOverride(new URI(ENDPOINT_URL)).build()) {
+
+            // Get the list of buckets
+           List<Bucket> buckets = b2.listBuckets().buckets();
+
+           // Iterate through list, printing each bucket's name
+            System.out.println("Buckets in account:");
+            for (Bucket bucket : buckets) {
+                System.out.println(bucket.name());
+            }
+        }
+    }
+}
+Java
+A warning may appear that indicates some of the imports are unused. They are all included so that you do not have to add more later.
+Edit the value of the ENDPOINT_URL string constant to match your endpoint, for example:
+private static String ENDPOINT_URL = "https://s3.us-west-004.backblazeb2.com";
+Plain text
+The AWS SDK for Java 2.x requires a region when creating an Amazon S3 client, so the application extracts the region substring from the endpoint URL with a regular expression. This means you do not have to define a separate string constant for the region for the region to match the endpoint.
+The app builds an S3Client instance with the region, profile, and endpoint, and invokes the client's listBuckets() method, calling buckets() on the response to obtain a List of Bucket objects. Finally, the app iterates through the list, printing each bucket's name.
+Compile and run the following sample:
+mvn package exec:java -Dexec.mainClass="com.example.b2client.App" -DskipTests --quiet
+Java
+The first time you build the project, Maven downloads the project dependencies, so it might take a minute or two to complete. An output similar to the following example is returned:
+
+Buckets in account:
+my-unique-bucket-name
+Plain text
+Create a Private Bucket (Java)
+You already created a public bucket in the Backblaze web console. Use this procedure to use the Amazon S3 'Create Bucket' action to create a private bucket programmatically.
+
+Add the following code at the bottom of the main() method in App.java, and replace the bucket name with a unique name:
+String bucketName = "another-unique-bucket-name";
+            try {
+                System.out.println("\nTrying to create bucket: " + bucketName);
+                CreateBucketResponse createBucketResponse = b2.createBucket(CreateBucketRequest
+                        .builder()
+                        .bucket(bucketName)
+                        .acl(BucketCannedACL.PRIVATE)
+                        .build());
+                System.out.println("Success! Response is: " + createBucketResponse.toString());
+            } catch (BucketAlreadyOwnedByYouException e) {
+                System.out.println("You already created " + bucketName + ". \nCarrying on...");
+            } catch (BucketAlreadyExistsException e) {
+                System.out.println(bucketName + " already exists in another account. \nExiting.");
+                System.exit(1);
+Java
+The app builds a CreateBucketRequest instance with the bucket name and the private canned ACL, passing it to the client's createBucket() method and displaying the response from Backblaze B2.
+The app may already exist, in which case createBucket() throws an exception. The exception's class indicates whether the bucket is owned by your account. If so, then the app carries on to the next step; otherwise, the app exits with an error.
+Compile and run the following code again:
+mvn package exec:java -Dexec.mainClass="com.example.b2client.App" -DskipTests --quiet
+Java
+An output similar to the following example is returned:
+Buckets in account:
+my-unique-bucket-name
+
+Trying to create bucket: another-unique-bucket-name
+Success! Response is: CreateBucketResponse(Location=/another-unique-bucket-name)
+another-unique-bucket-name created
+Plain text
+If the bucket already exists in another account, the following message is returned:
+Buckets in account:
+my-unique-bucket-name
+
+Trying to create bucket: tester
+tester already exists in another account.
+Exiting.
+Plain text
+After the bucket is created, run the following code again:
+mvn package exec:java -Dexec.mainClass="com.example.b2client.App" -DskipTests --quiet
+Java
+The following output is returned that indicates that the exception was handled:
+Buckets in account:
+another-unique-bucket-name
+my-unique-bucket-name
+
+Trying to create bucket: another-unique-bucket-name
+You already created another-unique-bucket-name.
+Carrying on...
+Plain text
+Upload a File to a Bucket (Java)
+In this final section of the tutorial, you will upload a file to the private bucket using theAmazon S3 'Put Object' action.
+
+To upload a single file to your private bucket in Backblaze B2, add the following code after the last section that you pasted into App.java, and replace the path with the path of your file to upload:
+// The key in B2 is set to the file name.
+Path pathToFile = Paths.get("./myimage.png");
+PutObjectResponse putObjectResponse = b2.putObject(PutObjectRequest.builder()
+        .bucket(bucketName)
+        .key(pathToFile.getFileName().toString())
+        .build(),
+        pathToFile);
+System.out.println("Success! Response is: " + putObjectResponse.toString());
+Java
+This section of code builds a PutObjectRequest that specifies the same bucket name as before and sets the key to the file name from the path you specify. The request is passed to the putObject method with the path to your file.
+Use the following code to build and run the app again:
+mvn package exec:java -Dexec.mainClass="com.example.b2client.App" -DskipTests --quiet
+Java
+An output similar to the following example is returned:
+Buckets in account:
+another-unique-bucket-name
+my-unique-bucket-name
+
+Trying to create bucket: another-unique-bucket-name
+You already created another-unique-bucket-name.
+Carrying on...
+Success! Response is: PutObjectResponse(ETag="af8b4f7279198443eea8d67b85bb794c", VersionId=4_z838d18a1bf8627788b280413_f115e5462aef0ba24_d20220725_m200812_c004_v0402006_t0051_u01658779692638)
+Plain text
+Etag and VersionId Output (Java)
+The Etag value (represented in Boto3 as e_tag) identifies a specific version of the file's content. Etag is a standard HTTP header that is included when clients download files from Backblaze B2. Etag enables caches to be more efficient and save bandwidth because a web server does not need to resend a full response if the content was not changed. VersionId (version_id) identifies a specific version of the file within Backblaze B2. If a file is uploaded to an existing key in a bucket, a new version of the file is stored even if the file content is the same.
+
+To see the difference between ETag and VersionId, run the 'upload file' commands a second time and upload the same file content to the same bucket and key. The ETag is the same since the content hasn't changed, but a new VersionId is returned.
+
+An output similar to the following example is returned:
+
+Buckets in account:
+another-unique-bucket-name
+my-unique-bucket-name
+
+Trying to create bucket: another-unique-bucket-name
+You already created another-unique-bucket-name.
+Carrying on…
+
+Uploading: ./myimage.png
+Success! Response is: PutObjectResponse(ETag="af8b4f7279198443eea8d67b85bb794c", VersionId=4_z838d18a1bf8627788b280413_f112be370c4d86f6a_d20220725_m205707_c004_v0402009_t0021_u01658782627043)
+Plain text
+Use the putObject method to upload a single file. To upload multiple files, your application must build a list of files to upload and iterate through it. Use the asynchronous programming features of the AWS SDK for Java 2.x to upload multiple files concurrently.
+
+Browse Files (Java)
+In the Backblaze web console, navigate to your private bucket on the Browse Files page. Your file is displayed with a (2) next to the filename.
+
+If you click the (2), and click one of the file versions, you will see that the Fguid matches the VersionId that was returned when the file was created.
+
+There is also no File Info for this file. The Backblaze web console set the src_last_modified_millis attribute for the file that you uploaded earlier, but you did not specify one when you uploaded the file.
+
+Click one of the URLs to open it in the browser. You cannot access the file because it is in a private bucket. The S3-Compatible API returns the following XML-formatted error for theAmazon S3 URL:
+
+<Error>
+    <Code>UnauthorizedAccess</Code>
+    <Message>bucket is not authorized: another-unique-bucket-name</Message>
+</Error>
+Markup
+The Native API returns a similar, JSON-formatted error for the Native and Friendly URLs:
+
+{
+  "code": "unauthorized",
+  "message": "",
+  "status": 401
+}
+JSON
+Was this article helpful?
+
+
+
+
+How to Create a Cloud Storage Application using Java and Backblaze B2
+The following procedures demonstrate how to create an application using Java.
+
+Install the AWS SDK
+You must have Java Development Kit 8 or later and Apache Maven. You do not need to install the AWS SDK for Java 2.x because Maven will take care of this later.
+
+Configure AWS (Java)
+Follow this procedure to create a named profile to access Backblaze B2 Cloud Storage; this allows you to easily access Backblaze B2 and alternative Amazon Simple Storage Service (Amazon S3)-compatible cloud object stores. You can also configure your default profile, set environment variables, or use any other configuration mechanism that is supported by Java.
+
+If you do not have the CLI, you can create a new AWS profile by creating or editing the AWS configuration files.
+
+You can find the AWS credentials file at the following locations:
+
+~/.aws/credentials on Linux, macOS, or Unix
+C:\Users\USERNAME\.aws\credentials on Windows
+You can find the AWS configuration file at the following locations:
+
+~/.aws/config on Linux, macOS, or Unix
+C:\Users\USERNAME\.aws\config on Windows
+Create the .aws directory and credentials file, and add the following section to the credentials file, substituting your credentials:
+[b2tutorial]
+aws_access_key_id = <your_key_id>
+aws_secret_access_key = <your_application_key>
+Plain text
+Create the configuration file, and add the following section:
+[b2tutorial]
+output = json
+s3 =
+    signature_version = s3v4
+Plain text
+List Existing Buckets (Java)
+The simplest Amazon S3 action is List Buckets. It requires no parameters and returns a list of all of the buckets within the account.
+
+Create a new Maven project using the following command:
+mvn -B archetype:generate \
+-DarchetypeGroupId=org.apache.maven.archetypes \
+-DarchetypeArtifactId=maven-archetype-quickstart \
+-DgroupId=com.example.b2client \
+-DartifactId=b2client
+Plain text
+To configure the project with a dependency for the AWS SDK and specify Java 8 as the compiler version, please update the contents of the pom.xml file located inside of the b2client directory with the following code:
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+ xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/maven-v4_0_0.xsd">
+ <modelVersion>4.0.0</modelVersion>
+  <groupId>com.example.b2client</groupId>
+  <artifactId>b2client</artifactId>
+  <packaging>jar</packaging>
+  <version>1.0-SNAPSHOT</version>
+  <name>b2client</name>
+  <url>http://maven.apache.org</url>
+  <dependencies>
+    <dependency>
+      <groupId>junit</groupId>
+      <artifactId>junit</artifactId>
+      <version>3.8.1</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>software.amazon.awssdk</groupId>
+      <artifactId>bom</artifactId>
+      <version>2.16.60</version>
+    </dependency>
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-nop</artifactId>
+      <version>1.7.36</version>
+    </dependency>
+  </dependencies>
+       <build>
+         <plugins>
+           <plugin>
+             <groupId>org.apache.maven.plugins</groupId>
+             <artifactId>maven-compiler-plugin</artifactId>
+             <version>3.8.1</version>
+             <configuration>
+               <source>8</source>
+               <target>8</target>
+             </configuration>
+           </plugin>
+         </plugins>
+       </build>
+</project>
+Markup
+Replace the contents of the generated App.java file with the following code:
+package com.example.b2client;
+import java.net.URI;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import software.amazon.awssdk.auth.credentials.ProfileCredentialsProvider;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.*;
+
+public class App
+{
+    // Change this to the endpoint from your bucket details, prefixed with "https://"
+    private static String ENDPOINT_URL = "https://<your endpoint>";
+
+   public static void main( String[] args )
+           throws Exception
+    {
+        // Extract the region from the endpoint URL
+        Matcher matcher = Pattern.compile("https://s3\\.([a-z0-9-]+)\\.backblazeb2\\.com").matcher(ENDPOINT_URL);
+        if (!matcher.find()) {
+            System.err.println("Can't find a region in the endpoint URL: " + ENDPOINT_URL);
+        }
+        String region = matcher.group(1);
+
+        // Create a client. The try-with-resources pattern ensures the client is cleaned up when we're done with it
+       try (S3Client b2 = S3Client.builder()
+               .region(Region.of(region))
+                .credentialsProvider(ProfileCredentialsProvider.create("b2tutorial"))
+                .endpointOverride(new URI(ENDPOINT_URL)).build()) {
+
+            // Get the list of buckets
+           List<Bucket> buckets = b2.listBuckets().buckets();
+
+           // Iterate through list, printing each bucket's name
+            System.out.println("Buckets in account:");
+            for (Bucket bucket : buckets) {
+                System.out.println(bucket.name());
+            }
+        }
+    }
+}
+Java
+A warning may appear that indicates some of the imports are unused. They are all included so that you do not have to add more later.
+Edit the value of the ENDPOINT_URL string constant to match your endpoint, for example:
+private static String ENDPOINT_URL = "https://s3.us-west-004.backblazeb2.com";
+Plain text
+The AWS SDK for Java 2.x requires a region when creating an Amazon S3 client, so the application extracts the region substring from the endpoint URL with a regular expression. This means you do not have to define a separate string constant for the region for the region to match the endpoint.
+The app builds an S3Client instance with the region, profile, and endpoint, and invokes the client's listBuckets() method, calling buckets() on the response to obtain a List of Bucket objects. Finally, the app iterates through the list, printing each bucket's name.
+Compile and run the following sample:
+mvn package exec:java -Dexec.mainClass="com.example.b2client.App" -DskipTests --quiet
+Java
+The first time you build the project, Maven downloads the project dependencies, so it might take a minute or two to complete. An output similar to the following example is returned:
+
+Buckets in account:
+my-unique-bucket-name
+Plain text
+Create a Private Bucket (Java)
+You already created a public bucket in the Backblaze web console. Use this procedure to use the Amazon S3 'Create Bucket' action to create a private bucket programmatically.
+
+Add the following code at the bottom of the main() method in App.java, and replace the bucket name with a unique name:
+String bucketName = "another-unique-bucket-name";
+            try {
+                System.out.println("\nTrying to create bucket: " + bucketName);
+                CreateBucketResponse createBucketResponse = b2.createBucket(CreateBucketRequest
+                        .builder()
+                        .bucket(bucketName)
+                        .acl(BucketCannedACL.PRIVATE)
+                        .build());
+                System.out.println("Success! Response is: " + createBucketResponse.toString());
+            } catch (BucketAlreadyOwnedByYouException e) {
+                System.out.println("You already created " + bucketName + ". \nCarrying on...");
+            } catch (BucketAlreadyExistsException e) {
+                System.out.println(bucketName + " already exists in another account. \nExiting.");
+                System.exit(1);
+Java
+The app builds a CreateBucketRequest instance with the bucket name and the private canned ACL, passing it to the client's createBucket() method and displaying the response from Backblaze B2.
+The app may already exist, in which case createBucket() throws an exception. The exception's class indicates whether the bucket is owned by your account. If so, then the app carries on to the next step; otherwise, the app exits with an error.
+Compile and run the following code again:
+mvn package exec:java -Dexec.mainClass="com.example.b2client.App" -DskipTests --quiet
+Java
+An output similar to the following example is returned:
+Buckets in account:
+my-unique-bucket-name
+
+Trying to create bucket: another-unique-bucket-name
+Success! Response is: CreateBucketResponse(Location=/another-unique-bucket-name)
+another-unique-bucket-name created
+Plain text
+If the bucket already exists in another account, the following message is returned:
+Buckets in account:
+my-unique-bucket-name
+
+Trying to create bucket: tester
+tester already exists in another account.
+Exiting.
+Plain text
+After the bucket is created, run the following code again:
+mvn package exec:java -Dexec.mainClass="com.example.b2client.App" -DskipTests --quiet
+Java
+The following output is returned that indicates that the exception was handled:
+Buckets in account:
+another-unique-bucket-name
+my-unique-bucket-name
+
+Trying to create bucket: another-unique-bucket-name
+You already created another-unique-bucket-name.
+Carrying on...
+Plain text
+Upload a File to a Bucket (Java)
+In this final section of the tutorial, you will upload a file to the private bucket using theAmazon S3 'Put Object' action.
+
+To upload a single file to your private bucket in Backblaze B2, add the following code after the last section that you pasted into App.java, and replace the path with the path of your file to upload:
+// The key in B2 is set to the file name.
+Path pathToFile = Paths.get("./myimage.png");
+PutObjectResponse putObjectResponse = b2.putObject(PutObjectRequest.builder()
+        .bucket(bucketName)
+        .key(pathToFile.getFileName().toString())
+        .build(),
+        pathToFile);
+System.out.println("Success! Response is: " + putObjectResponse.toString());
+Java
+This section of code builds a PutObjectRequest that specifies the same bucket name as before and sets the key to the file name from the path you specify. The request is passed to the putObject method with the path to your file.
+Use the following code to build and run the app again:
+mvn package exec:java -Dexec.mainClass="com.example.b2client.App" -DskipTests --quiet
+Java
+An output similar to the following example is returned:
+Buckets in account:
+another-unique-bucket-name
+my-unique-bucket-name
+
+Trying to create bucket: another-unique-bucket-name
+You already created another-unique-bucket-name.
+Carrying on...
+Success! Response is: PutObjectResponse(ETag="af8b4f7279198443eea8d67b85bb794c", VersionId=4_z838d18a1bf8627788b280413_f115e5462aef0ba24_d20220725_m200812_c004_v0402006_t0051_u01658779692638)
+Plain text
+Etag and VersionId Output (Java)
+The Etag value (represented in Boto3 as e_tag) identifies a specific version of the file's content. Etag is a standard HTTP header that is included when clients download files from Backblaze B2. Etag enables caches to be more efficient and save bandwidth because a web server does not need to resend a full response if the content was not changed. VersionId (version_id) identifies a specific version of the file within Backblaze B2. If a file is uploaded to an existing key in a bucket, a new version of the file is stored even if the file content is the same.
+
+To see the difference between ETag and VersionId, run the 'upload file' commands a second time and upload the same file content to the same bucket and key. The ETag is the same since the content hasn't changed, but a new VersionId is returned.
+
+An output similar to the following example is returned:
+
+Buckets in account:
+another-unique-bucket-name
+my-unique-bucket-name
+
+Trying to create bucket: another-unique-bucket-name
+You already created another-unique-bucket-name.
+Carrying on…
+
+Uploading: ./myimage.png
+Success! Response is: PutObjectResponse(ETag="af8b4f7279198443eea8d67b85bb794c", VersionId=4_z838d18a1bf8627788b280413_f112be370c4d86f6a_d20220725_m205707_c004_v0402009_t0021_u01658782627043)
+Plain text
+Use the putObject method to upload a single file. To upload multiple files, your application must build a list of files to upload and iterate through it. Use the asynchronous programming features of the AWS SDK for Java 2.x to upload multiple files concurrently.
+
+Browse Files (Java)
+In the Backblaze web console, navigate to your private bucket on the Browse Files page. Your file is displayed with a (2) next to the filename.
+
+If you click the (2), and click one of the file versions, you will see that the Fguid matches the VersionId that was returned when the file was created.
+
+There is also no File Info for this file. The Backblaze web console set the src_last_modified_millis attribute for the file that you uploaded earlier, but you did not specify one when you uploaded the file.
+
+Click one of the URLs to open it in the browser. You cannot access the file because it is in a private bucket. The S3-Compatible API returns the following XML-formatted error for theAmazon S3 URL:
+
+<Error>
+    <Code>UnauthorizedAccess</Code>
+    <Message>bucket is not authorized: another-unique-bucket-name</Message>
+</Error>
+Markup
+The Native API returns a similar, JSON-formatted error for the Native and Friendly URLs:
+
+{
+  "code": "unauthorized",
+  "message": "",
+  "status": 401
+}
+JSON
+Was this article helpful?
+
+---------------------------------------
+
+Introduction
+The Backblaze Partner API empowers you to programmatically create and manage a large number of Backblaze B2 Cloud Storage accounts and groups within your applications. This API will allow you to provide a more seamless experience for your customers while offering greater ease of administration for your business.
+
+For more information about the Partner API and specific how-to guides, click here.
+The Backblaze Partner API enables you to automate the following:
+
+Account creation (adding Group members)
+Organizing accounts in Groups
+Listing Groups
+Listing Group members
+Ejecting Group members
+Prerequisites
+If you’re familiar with Backblaze, getting started is straightforward:
+
+Create a Backblaze account.
+Enable Business Groups and B2 Cloud Storage.
+Contact sales for access to the API.
+Create a Group.
+Create an Application Key and set up Partner API calls.
+The articles in this section provide detailed documentation on each of these steps, as well as for each API call. You can find documentation about Usage Reports here.
+
+Authentication
+The Backblaze Partner API requires the use of an API token to authenticate requests. In order to obtain an API token, you must first generate a Master Application Key. Please refer to Create a Master App Key for the Partner API that walks you through the Master Application Key creation process. After obtaining your Master Application Key, you will then make a request upon the b2_authorize_account endpoint in order to obtain your API token. 
+
+Request and Response Formats
+The following request and response values are possible using the Partner API.
+
+Status Codes
+For all calls to the Partner API, the HTTP status code that is returned indicates success or failure. Unsuccessful calls return a JSON error structure in the body of the response that includes the status, a "code" that is a short string, and a "message" intended only for humans.
+
+A status of 200 (OK) means success. Any code in the 400 or 500 range is a failure. See the section below on Error Handling for details. At present, the Partner API does not use redirects (status codes in the 300 range).
+
+Error Handling
+Failures to connect to the Backblaze servers, and networking problems in general can cause errors, which are reported in the normal way.
+
+If you get a response from the Partner API, the HTTP status code will tell you whether it is an error or not. A 200-series status code, such as 200 (OK), or 204 (No Content), means that the call was successful. For most calls, a successful response will have status 200 and contain the JSON that is described in the API documentation. A 204 status code indicates that the call was successful, but there is no JSON content in the response. Any code outside the 200-series is an error, and the response will contain a JSON error structure indicating what went wrong. 
+
+HTTP Status Codes
+The documentation for each API includes information on specific errors returned for that API; the general classes of errors are included in the following table:
+
+200	The request was successful, and the response contains the JSON structure described in the page for the call.
+204	The request was successful, and the response is empty.
+400	BAD REQUEST
+There is a problem with a passed in request parameters - the JSON error structure returned will contain an error code of bad_request and a human-readable error message describing the problem.
+401	UNAUTHORIZED
+When calling b2_authorize_account, this means that there was something wrong with the applicationKeyId or with the Application Key that was provided. The code unauthorized means that the Application Key is bad. The code unsupported means that the Application Key is only valid in a later version of the API.
+For all other API calls, the code returned tells you what to do. The code unauthorized means that the auth token is valid, but does not allow you to make this call with these parameters. When the code is either bad_auth_token or expired_auth_token you should call b2_authorize_account again to get a new auth token.
+When calling b2_authorize_account, this means that there was something wrong with the applicationKeyId or with the application key that was provided. The code unauthorized means that the application key is bad. The code unsupported means that the application key is only valid in a later version of the API.
+For all other API calls, the code returned tells you what to do. The code unauthorized means that the auth token is valid, but does not allow you to make this call with these parameters. When the code is either bad_auth_token or expired_auth_token you should call b2_authorize_account again to get a new auth token.
+408	REQUEST TIMEOUT
+The service timed out trying to read your request.
+429	TOO MANY REQUESTS
+Backblaze B2 may limit API requests on a per-account basis.
+500	INTERNAL ERROR
+An unexpected error has occurred.
+503	SERVICE UNAVAILABLE
+The service is temporarily unavailable. The human-readable message identifies the nature of the issue, in general we recommend retrying with an exponential backoff between retries in response to this error.
+The following example shows a JSON error response:
+
+{
+    "status" : 400,
+    "code" : "invalid_group_id",
+    "message" : "group Id is invalid or is not authorized"
+}
